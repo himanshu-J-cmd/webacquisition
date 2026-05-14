@@ -1,0 +1,39 @@
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+.venv/
+venv/
+env/
+
+# Cache dirs (runtime data, not source)
+cache/l1/*
+cache/l2/*
+!cache/l1/.gitkeep
+!cache/l2/.gitkeep
+
+# mitmproxy certs
+.mitmproxy/
+
+# Node / CDK
+node_modules/
+infra/cdk.out/
+infra/*.js
+infra/*.d.ts
+!infra/cdk.json
+
+# Coverage / test artefacts
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+
+# Deployment secrets and generated outputs
+.env.deploy
+cdk-outputs.json
+deploy.log
+
+# IDE
+.vscode/
+.idea/
+*.swp

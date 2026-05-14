@@ -1,0 +1,157 @@
+x-shared-env: &shared-env
+  REDIS_URL: redis://redis:6379/0
+  CACHE_BACKEND: local_fs
+  CACHE_LOCAL_DIR: /cache
+  LOG_LEVEL: INFO
+  ENVIRONMENT: local
+
+services:
+  # ── External dependency: Firecrawl (unmodified upstream) ─────────────────
+  firecrawl:
+    image: ghcr.io/firecrawl/firecrawl:latest
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3002"
+      NUM_WORKERS_PER_QUEUE: "2"
+      REDIS_URL: redis://redis:6379/0
+      REDIS_RATE_LIMIT_URL: redis://redis:6379/0
+      PLAYWRIGHT_MICROSERVICE_URL: http://firecrawl-playwright:3000/scrape
+      NUQ_DATABASE_URL: postgresql://postgres:postgres@nuq-postgres:5432/postgres
+      NUQ_RABBITMQ_URL: amqp://rabbitmq:5672
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_HOST: nuq-postgres
+      POSTGRES_PORT: "5432"
+      USE_DB_AUTHENTICATION: "false"
+      ENV: local
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    networks:
+      - internal
+    # No ports exposed externally — only reachable from orchestrator
+    depends_on:
+      - redis
+      - firecrawl-playwright
+      - rabbitmq
+      - nuq-postgres
+
+  firecrawl-playwright:
+    image: ghcr.io/firecrawl/playwright-service:latest
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+    networks:
+      - internal
+
+  # ── Redis (domain locks, job state, token buckets) ───────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    networks:
+      - internal
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    restart: unless-stopped
+    networks:
+      - internal
+
+  nuq-postgres:
+    image: ghcr.io/firecrawl/nuq-postgres:latest
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    networks:
+      - internal
+
+  # ── Egress Proxy ─────────────────────────────────────────────────────────
+  egress-proxy:
+    build:
+      context: .
+      dockerfile: egress_proxy/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *shared-env
+      LISTEN_PORT: "8080"
+      RATE_LIMIT_ENABLED: "${RATE_LIMIT_ENABLED:-false}"
+      TARGET_429_BLOCK_ENABLED: "${TARGET_429_BLOCK_ENABLED:-false}"
+      # JSON: {"example.com": {"requests_per_second": 1, "burst": 3}}
+      DOMAIN_RATE_LIMITS: "${DOMAIN_RATE_LIMITS:-{}}"
+    networks:
+      - internal
+    ports:
+      - "8080:8080"
+
+  # ── Browser Service ───────────────────────────────────────────────────────
+  browser-service:
+    build:
+      context: .
+      dockerfile: browser_service/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *shared-env
+      EGRESS_PROXY_URL: "${BROWSER_EGRESS_PROXY_URL:-http://egress-proxy:8080}"
+      MAX_SESSIONS: "5"
+    networks:
+      - internal
+    depends_on:
+      - egress-proxy
+
+  # ── Orchestrator ──────────────────────────────────────────────────────────
+  orchestrator:
+    build:
+      context: .
+      dockerfile: orchestrator/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *shared-env
+      FIRECRAWL_URL: "${FIRECRAWL_URL:-http://firecrawl:3002}"
+      BROWSER_SERVICE_URL: "${BROWSER_SERVICE_URL:-http://browser-service:8002}"
+      EGRESS_PROXY_URL: "${ORCHESTRATOR_EGRESS_PROXY_URL:-http://egress-proxy:8080}"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - cache-data:/cache
+    networks:
+      - internal
+    depends_on:
+      - redis
+      - firecrawl
+      - browser-service
+      - egress-proxy
+
+  # ── Platform API (public ingress) ─────────────────────────────────────────
+  platform-api:
+    build:
+      context: .
+      dockerfile: platform_api/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *shared-env
+      ORCHESTRATOR_URL: http://orchestrator:8001
+      DEFAULT_QUOTA: "10000"
+      # Comma-separated admin keys (override in .env)
+      ADMIN_API_KEYS: '["${ADMIN_API_KEY:-change-me-in-env}"]'
+    networks:
+      - internal
+      - public
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+      - orchestrator
+
+volumes:
+  redis-data:
+  cache-data:
+
+networks:
+  internal:
+    driver: bridge
+  public:
+    driver: bridge

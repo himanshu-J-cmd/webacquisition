@@ -1,0 +1,4 @@
+mitmproxy==10.4.2
+redis==5.2.1
+pydantic-settings==2.6.1
+python-dotenv==1.0.1
