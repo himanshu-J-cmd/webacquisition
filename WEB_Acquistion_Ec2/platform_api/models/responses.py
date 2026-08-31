@@ -1,35 +1,20 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-from pydantic import BaseModel
+﻿from pydantic import BaseModel
 from shared.types import ExtractedDocument, EnrichResponse, CrawlJob
 
 
 class ScrapeResponse(BaseModel):
     status: str = "ok"
     document: ExtractedDocument
+    # OEM owner identity (orchestrator attaches these on every scrape)
+    domain: str | None = None
+    username: str | None = None
 
 
 class CrawlStartResponse(BaseModel):
     status: str = "accepted"
     job_id: str
+    domain: str | None = None
+    username: str | None = None
 
 
 class CrawlStatusResponse(BaseModel):
@@ -40,6 +25,8 @@ class AuthResponse(BaseModel):
     status: str = "ok"
     site: str
     message: str = "Authentication successful"
+    domain: str | None = None
+    username: str | None = None
 
 
 class ErrorResponse(BaseModel):
@@ -49,6 +36,16 @@ class ErrorResponse(BaseModel):
     holder_job_id: str | None = None
     limit: int | None = None
     used: int | None = None
+    domain: str | None = None
+    username: str | None = None
+    session_id: str | None = None
+    acquisition_window_closed: bool | None = None
+    window_resume_at: str | None = None
+    acquisition_paused: bool | None = None
+    retry_after_seconds: float | None = None
+    block_reason: str | None = None
+    block_type: str | None = None
+    session_lost: bool | None = None
 
 
 class HealthResponse(BaseModel):

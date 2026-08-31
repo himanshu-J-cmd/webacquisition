@@ -1,0 +1,4 @@
+{
+  "status": 503,
+  "body": "{\"detail\":{\"status\":\"error\",\"code\":503,\"detail\":\"Page.evaluate: Target page, context or browser has been closed; browser session was lost \u2014 create a new session_id and restart the flow\",\"upstream_detail\":\"Page.evaluate: Target page, context or browser has been closed\",\"session_lost\":true}}"
+}

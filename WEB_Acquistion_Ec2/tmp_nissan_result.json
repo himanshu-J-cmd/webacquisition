@@ -1,1 +1,0 @@
-{"detail":{"status":"error","code":400,"detail":"wait action failed: Locator.wait_for: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator(\"div.vp_chooser_tab_year a\").first to be visible\n"}}

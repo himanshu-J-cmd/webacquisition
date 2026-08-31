@@ -1,4 +1,3 @@
-# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
 from __future__ import annotations
 
 import time

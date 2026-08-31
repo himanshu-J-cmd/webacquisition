@@ -21,7 +21,9 @@ restart-%:
 test: test-shared test-platform-api test-orchestrator test-browser test-egress
 
 test-shared:
-	cd shared && python -m pytest ../shared -v 2>/dev/null || python -m pytest . -v
+	@PYTHONPATH=. python -m pytest shared -v; status=$$?; \
+	if [ $$status -eq 5 ]; then echo "No shared tests found"; exit 0; fi; \
+	exit $$status
 
 test-platform-api:
 	PYTHONPATH=. python -m pytest platform_api/tests -v
@@ -58,5 +60,5 @@ cdk-destroy:
 # ── Create initial admin API key (after stack is running) ────────────────────
 create-admin-key:
 	@echo "Bootstrapping admin key via Redis..."
-	docker compose exec redis redis-cli hset "apikey:$(ADMIN_API_KEY)" quota 1000000 used 0
+	docker compose exec redis redis-cli hset "apikey:$(ADMIN_API_KEY)" quota 1000000 used 0 is_admin 1
 	@echo "Key set: $(ADMIN_API_KEY)"

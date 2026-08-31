@@ -1,0 +1,3 @@
+# Minimal deps for shared/ unit tests in CI (pacing, types, acquisition_session).
+pydantic==2.10.3
+pydantic-settings==2.6.1

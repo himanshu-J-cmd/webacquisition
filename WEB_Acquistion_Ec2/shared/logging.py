@@ -1,30 +1,13 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-import logging
+﻿import logging
 import sys
 import json
 from datetime import datetime, timezone
 
 
 class JsonFormatter(logging.Formatter):
+    # Propagated to CloudWatch JSON when set via logger(..., extra={...})
+    _EXTRA_FIELDS = ("domain", "username", "session_id", "code", "status")
+
     def format(self, record: logging.LogRecord) -> str:
         data = {
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -32,9 +15,18 @@ class JsonFormatter(logging.Formatter):
             "service": getattr(record, "service", "unknown"),
             "msg": record.getMessage(),
         }
+        for key in self._EXTRA_FIELDS:
+            value = getattr(record, key, None)
+            if value is not None and value != "":
+                data[key] = value
         if record.exc_info:
             data["exc"] = self.formatException(record.exc_info)
         return json.dumps(data)
+
+
+def get_logger(name: str) -> logging.Logger:
+    """Get or create a logger instance."""
+    return logging.getLogger(name)
 
 
 def configure(service: str, level: str = "INFO") -> logging.Logger:

@@ -1,26 +1,8 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+﻿import pytest
+from datetime import datetime, timezone, timedelta
+from unittest.mock import AsyncMock
 from browser_service.services.session_manager import SessionManager
+from shared.domain_block import ACQ_SESSION_HEADER
 from shared.exceptions import SessionExpiredError
 
 
@@ -41,7 +23,6 @@ async def test_session_expired_raises():
 
 @pytest.mark.asyncio
 async def test_inactivity_expiry():
-    from datetime import datetime, timezone, timedelta
     mgr = make_manager(inactivity_timeout_s=10)
     session_id = "test-session"
     mock_context = AsyncMock()
@@ -50,28 +31,75 @@ async def test_inactivity_expiry():
         "page": AsyncMock(),
         "created_at": datetime.now(timezone.utc) - timedelta(seconds=5),
         "last_active": datetime.now(timezone.utc) - timedelta(seconds=15),
+        "in_use": 0,
     }
     with pytest.raises(SessionExpiredError):
         mgr._check_alive(session_id)
 
 
 @pytest.mark.asyncio
-async def test_create_session_applies_stealth_to_context():
-    mgr = make_manager()
-    mock_playwright = AsyncMock()
-    mock_browser = AsyncMock()
-    mock_context = AsyncMock()
-    mock_page = AsyncMock()
-    mock_playwright.chromium.launch = AsyncMock(return_value=mock_browser)
-    mock_browser.new_context = AsyncMock(return_value=mock_context)
-    mock_context.new_page = AsyncMock(return_value=mock_page)
-    mgr._playwright = mock_playwright
-
-    with patch(
-        "browser_service.services.session_manager._STEALTH.apply_stealth_async",
-        new_callable=AsyncMock,
-    ) as mock_stealth:
-        session_id = await mgr.create_session(headed_browser=True, stealth=True)
-
+async def test_in_use_session_not_evicted():
+    mgr = make_manager(max_sessions=1)
+    session_id = "busy-session"
+    mgr._sessions[session_id] = {
+        "context": AsyncMock(),
+        "page": AsyncMock(),
+        "created_at": datetime.now(timezone.utc) - timedelta(hours=1),
+        "last_active": datetime.now(timezone.utc) - timedelta(hours=1),
+        "in_use": 1,
+    }
+    await mgr._evict_expired()
     assert session_id in mgr._sessions
-    mock_stealth.assert_awaited_once_with(mock_context)
+
+
+@pytest.mark.asyncio
+async def test_context_tagged_with_session_header():
+    """Egress proxy can only name a blocked session if the context carries the tag."""
+    mgr = make_manager()
+    mgr._browser = AsyncMock()
+    await mgr._new_context(
+        headless=True, browser_mode="default", enable_stealth=False, session_id="sess-1"
+    )
+    kwargs = mgr._browser.new_context.call_args.kwargs
+    assert kwargs["extra_http_headers"][ACQ_SESSION_HEADER] == "sess-1"
+
+
+@pytest.mark.asyncio
+async def test_session_header_survives_stealth_headers():
+    """Stealth mode sets its own headers — the session tag must not be overwritten."""
+    mgr = make_manager()
+    mgr._browser = AsyncMock()
+    await mgr._new_context(
+        headless=True, browser_mode="stealth", enable_stealth=True, session_id="sess-2"
+    )
+    headers = mgr._browser.new_context.call_args.kwargs["extra_http_headers"]
+    assert headers[ACQ_SESSION_HEADER] == "sess-2"
+    assert headers["Sec-Fetch-Mode"] == "navigate"
+
+
+@pytest.mark.asyncio
+async def test_no_session_header_without_id():
+    mgr = make_manager()
+    mgr._browser = AsyncMock()
+    await mgr._new_context(
+        headless=True, browser_mode="default", enable_stealth=False, session_id=None
+    )
+    kwargs = mgr._browser.new_context.call_args.kwargs
+    assert ACQ_SESSION_HEADER not in kwargs.get("extra_http_headers", {})
+
+
+@pytest.mark.asyncio
+async def test_render_tags_callers_acquisition_session(monkeypatch):
+    """An alert must name the orchestrator's scrape, not this service's internal uuid."""
+    mgr = make_manager()
+    mgr._browser = AsyncMock()
+    captured = {}
+
+    async def fake_new_context(**kwargs):
+        captured.update(kwargs)
+        return AsyncMock()
+
+    monkeypatch.setattr(mgr, "_new_context", fake_new_context)
+    internal_id = await mgr.create_session(acq_session_id="orchestrator-session-9")
+    assert captured["session_id"] == "orchestrator-session-9"
+    assert internal_id != "orchestrator-session-9"

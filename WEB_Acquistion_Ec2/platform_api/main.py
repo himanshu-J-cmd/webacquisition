@@ -1,24 +1,4 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-import json
+﻿import json
 import redis.asyncio as aioredis
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
@@ -29,9 +9,10 @@ from platform_api.middleware.auth import AuthMiddleware
 from platform_api.middleware.quota import QuotaMiddleware
 from platform_api.services.key_store import KeyStore
 from platform_api.services.quota_store import QuotaStore
-from platform_api.routers import scrape, crawl, authenticate, enrich, admin
+from platform_api.routers import scrape, crawl, authenticate, enrich, admin, auth_v22, audit_v22, metrics_v22, discovery_v22
 from platform_api.models.responses import HealthResponse
-from shared.exceptions import PlatformError
+from shared.exceptions import PlatformError, TargetBlockedError
+from shared.domain_block import classify_block_reason
 from shared import logging as slog
 
 
@@ -46,13 +27,27 @@ async def _bootstrap_admin_key(key_store: KeyStore, secret_id: str, region: str,
         if not admin_key:
             logger.warning("admin_api_key not found in secret — skipping bootstrap")
             return
-        seeded = await key_store.seed(admin_key, quota=10_000_000)
+        seeded = await key_store.seed(admin_key, quota=10_000_000, is_admin=True)
+        suffix = admin_key[-4:]
         if seeded:
-            logger.info("admin key bootstrapped", key_suffix=admin_key[-4:])
+            logger.info(f"admin key bootstrapped key_suffix={suffix}")
         else:
-            logger.info("admin key already present — no bootstrap needed")
+            logger.info(f"admin key ensured key_suffix={suffix}")
     except Exception as exc:
         logger.warning(f"Admin key bootstrap skipped: {exc}")
+
+
+async def _bootstrap_configured_admin_keys(key_store: KeyStore, keys: list[str], logger) -> None:
+    """Seed explicit admin keys for local/non-AWS deployments."""
+    for admin_key in keys:
+        if not admin_key:
+            continue
+        seeded = await key_store.seed(admin_key, quota=10_000_000, is_admin=True)
+        suffix = admin_key[-4:]
+        if seeded:
+            logger.info(f"configured admin key bootstrapped key_suffix={suffix}")
+        else:
+            logger.info(f"configured admin key ensured key_suffix={suffix}")
 
 
 def create_app(settings: PlatformAPISettings | None = None) -> FastAPI:
@@ -67,10 +62,6 @@ def create_app(settings: PlatformAPISettings | None = None) -> FastAPI:
         app.state.key_store = KeyStore(redis_client, cfg.default_quota)
         app.state.quota_store = QuotaStore(app.state.key_store)
 
-        for admin_key in cfg.admin_api_keys:
-            if admin_key:
-                await app.state.key_store.seed(admin_key, quota=10_000_000)
-
         if cfg.use_secrets_manager and cfg.secrets_manager_secret_id:
             await _bootstrap_admin_key(
                 app.state.key_store,
@@ -78,6 +69,8 @@ def create_app(settings: PlatformAPISettings | None = None) -> FastAPI:
                 cfg.aws_region,
                 logger,
             )
+        elif cfg.admin_api_keys:
+            await _bootstrap_configured_admin_keys(app.state.key_store, cfg.admin_api_keys, logger)
 
         logger.info("Platform API started")
         yield
@@ -86,7 +79,7 @@ def create_app(settings: PlatformAPISettings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Scraping Platform API",
-        version="1.0.0",
+        version="2.4.0",
         lifespan=lifespan,
         docs_url="/docs",
     )
@@ -99,6 +92,10 @@ def create_app(settings: PlatformAPISettings | None = None) -> FastAPI:
     app.include_router(authenticate.router)
     app.include_router(enrich.router)
     app.include_router(admin.router)
+    app.include_router(auth_v22.router)
+    app.include_router(audit_v22.router)
+    app.include_router(metrics_v22.router)
+    app.include_router(discovery_v22.router)
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     async def health():
@@ -112,6 +109,11 @@ def create_app(settings: PlatformAPISettings | None = None) -> FastAPI:
         if hasattr(exc, "limit"):
             body["limit"] = exc.limit
             body["used"] = exc.used
+        if isinstance(exc, TargetBlockedError):
+            if exc.domain:
+                body["domain"] = exc.domain
+            body["block_reason"] = exc.block_reason
+            body["block_type"] = classify_block_reason(exc.block_reason)
         return JSONResponse(status_code=exc.status_code, content=body)
 
     return app

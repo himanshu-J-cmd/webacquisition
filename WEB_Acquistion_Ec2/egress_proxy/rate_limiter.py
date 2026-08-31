@@ -1,24 +1,4 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-"""Token-bucket rate limiter backed by Redis.
+﻿"""Token-bucket rate limiter backed by Redis.
 
 Each domain gets its own bucket.  Buckets refill at `rps` tokens/second
 up to a max of `burst`.  A request costs one token.
@@ -40,7 +20,15 @@ class RateLimiter:
         self._limits[domain] = {"rps": rps, "burst": burst}
 
     def _params(self, domain: str) -> tuple[float, int]:
-        cfg = self._limits.get(domain, {})
+        cfg = self._limits.get(domain)
+        if not cfg:
+            labels = domain.split(".")
+            for i in range(1, len(labels)):
+                cfg = self._limits.get("*." + ".".join(labels[i:]))
+                if cfg:
+                    break
+        if not cfg:
+            return self._default_rps, self._default_burst
         return cfg.get("rps", self._default_rps), cfg.get("burst", self._default_burst)
 
     def check_and_consume(self, domain: str) -> bool:

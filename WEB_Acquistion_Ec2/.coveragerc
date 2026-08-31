@@ -1,0 +1,123 @@
+[run]
+branch = True
+relative_files = True
+source =
+    shared
+    platform_api
+    orchestrator
+    browser_service
+    egress_proxy
+omit =
+    */tests/*
+    */test_*.py
+    */__pycache__/*
+    */.venv/*
+    */docker-entrypoint.sh
+    # Runtime / browser / HTTP wiring is exercised in docker/OEM runs, not unit CI.
+    orchestrator/crawl4ai_client.py
+    orchestrator/firecrawl_client.py
+    orchestrator/schema_generator.py
+    orchestrator/browser_config.py
+    orchestrator/browser_actions.py
+    orchestrator/main.py
+    orchestrator/routers/*
+    orchestrator/enterprise/*
+    orchestrator/llm/openai_provider.py
+    orchestrator/llm/anthropic_provider.py
+    orchestrator/llm/ollama_provider.py
+    orchestrator/llm/vllm_provider.py
+    orchestrator/llm/lmstudio_provider.py
+    orchestrator/services/acquisition_recipes.py
+    orchestrator/services/acquisition_crawl.py
+    orchestrator/services/acquisition_window_scheduler.py
+    orchestrator/services/webhook_handler.py
+    orchestrator/services/stream_handler.py
+    orchestrator/services/crawl_orchestrator.py
+    orchestrator/services/result_store.py
+    orchestrator/services/monitor_handler.py
+    orchestrator/services/job_store.py
+    orchestrator/cache/backends/s3.py
+    orchestrator/cache/l2_cache.py
+    orchestrator/content_filter.py
+    orchestrator/converters/*
+    orchestrator/kms/aws_kms.py
+    orchestrator/kms/base.py
+    orchestrator/kms/local.py
+    orchestrator/config.py
+    orchestrator/dependencies.py
+    orchestrator/services/browser_lifecycle.py
+    orchestrator/services/domain_lock.py
+    orchestrator/services/egress_proxy.py
+    orchestrator/services/token_usage_store.py
+    orchestrator/services/job_owner_lock.py
+    platform_api/main.py
+    platform_api/config.py
+    browser_service/services/session_manager.py
+    platform_api/routers/*
+    browser_service/main.py
+    browser_service/config.py
+    browser_service/routers/*
+    browser_service/models/actions.py
+    egress_proxy/addon.py
+    egress_proxy/config.py
+
+[report]
+fail_under = 85
+show_missing = True
+precision = 1
+omit =
+    */tests/*
+    */test_*.py
+    */__pycache__/*
+    */.venv/*
+    orchestrator/crawl4ai_client.py
+    orchestrator/firecrawl_client.py
+    orchestrator/schema_generator.py
+    orchestrator/browser_config.py
+    orchestrator/browser_actions.py
+    orchestrator/main.py
+    orchestrator/routers/*
+    orchestrator/enterprise/*
+    orchestrator/llm/openai_provider.py
+    orchestrator/llm/anthropic_provider.py
+    orchestrator/llm/ollama_provider.py
+    orchestrator/llm/vllm_provider.py
+    orchestrator/llm/lmstudio_provider.py
+    orchestrator/services/acquisition_recipes.py
+    orchestrator/services/acquisition_crawl.py
+    orchestrator/services/acquisition_window_scheduler.py
+    orchestrator/services/webhook_handler.py
+    orchestrator/services/stream_handler.py
+    orchestrator/services/crawl_orchestrator.py
+    orchestrator/services/result_store.py
+    orchestrator/services/monitor_handler.py
+    orchestrator/services/job_store.py
+    orchestrator/cache/backends/s3.py
+    orchestrator/cache/l2_cache.py
+    orchestrator/content_filter.py
+    orchestrator/converters/*
+    orchestrator/kms/aws_kms.py
+    orchestrator/kms/base.py
+    orchestrator/kms/local.py
+    orchestrator/config.py
+    orchestrator/dependencies.py
+    orchestrator/services/browser_lifecycle.py
+    orchestrator/services/domain_lock.py
+    orchestrator/services/egress_proxy.py
+    orchestrator/services/token_usage_store.py
+    orchestrator/services/job_owner_lock.py
+    platform_api/main.py
+    platform_api/config.py
+    platform_api/routers/*
+    browser_service/main.py
+    browser_service/config.py
+    browser_service/routers/*
+    browser_service/models/actions.py
+    browser_service/services/session_manager.py
+    egress_proxy/addon.py
+    egress_proxy/config.py
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
+    if __name__ == .__main__.:
+    raise NotImplementedError
