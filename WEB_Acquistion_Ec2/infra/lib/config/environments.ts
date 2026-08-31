@@ -1,41 +1,52 @@
-/**
- * Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
- *
- * PROPRIETARY AND CONFIDENTIAL
- * This software is the exclusive property of MOTOR Information Systems and its
- * affiliates. It is protected by copyright law and international treaties.
- * Unauthorized reproduction, distribution, disclosure, reverse engineering, or
- * use of this software, in whole or in part, without the prior written consent
- * of MOTOR Information Systems is strictly prohibited.
- *
- * PRIVACY NOTICE
- * This software may process data about vehicles, dealers, and end users in
- * connection with its operation. All data handling must comply with the MOTOR
- * Information Systems Privacy Policy and applicable privacy laws including GDPR,
- * CCPA, and any other regulations in force in the jurisdiction of use. This
- * software must not be deployed to collect, store, or transmit personal data
- * without appropriate authorisation, data-processing agreements, and security
- * controls. Data subjects retain rights of access, correction, deletion, and
- * portability as required by applicable law.
- *
- * For licensing or privacy inquiries: legal@motorinformationsystems.com
- */
+import { DomainRateLimitOptions } from '../constructs/l3/egress-proxy';
+import { OEM_ALLOWED_DOMAINS } from './allowed-domains';
+import { OEM_DOMAIN_RATE_LIMITS } from './domain-rate-limits';
+
 export interface EnvironmentConfig {
   account: string;
   region: string;
+  stackId: string;
+  stackName: string;
+  apiKeysSecretName: string;
+  allowedDomains: string[];
+  domainRateLimits: Record<string, DomainRateLimitOptions>;
   domainName?: string;
+  serviceConnectNamespace: string;
   retainData: boolean;
+  vpcId: string;
+  certificateArn: string;
+  /** Emails subscribed to the block/anti-bot alert SNS topic. Override with `-c alertEmails=a@x,b@y`. */
+  alertEmails?: string[];
 }
 
 export const ENVIRONMENTS: Record<string, EnvironmentConfig> = {
   dev: {
-    account: process.env.CDK_DEFAULT_ACCOUNT ?? '',
-    region: process.env.CDK_DEFAULT_REGION ?? 'us-east-1',
+    account: process.env.CDK_DEFAULT_ACCOUNT || '123456789012',
+    region: process.env.CDK_DEFAULT_REGION || 'us-east-1',
+    stackId: 'WebAcquisitionPlatformDev',
+    stackName: 'web-acquisition-platform-dev',
+    apiKeysSecretName: 'web-acquisition-platform-dev-api-keys',
+    allowedDomains: [...OEM_ALLOWED_DOMAINS],
+    domainRateLimits: { ...OEM_DOMAIN_RATE_LIMITS },
+    serviceConnectNamespace: 'web-acquisition-dev.local',
     retainData: false,
+    vpcId: process.env.DEV_VPC_ID || 'vpc-00000000000000000',
+    certificateArn: process.env.DEV_CERTIFICATE_ARN || 'arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000',
+    alertEmails: [
+      // 'alerts@example.com',
+    ],
   },
   prod: {
-    account: process.env.CDK_DEFAULT_ACCOUNT ?? '',
-    region: process.env.CDK_DEFAULT_REGION ?? 'us-east-1',
+    account: process.env.CDK_DEFAULT_ACCOUNT || '123456789012',
+    region: process.env.CDK_DEFAULT_REGION || 'us-east-1',
+    stackId: 'WebAcquisitionPlatformProd',
+    stackName: 'web-acquisition-platform-prod',
+    apiKeysSecretName: 'web-acquisition-platform-prod-api-keys',
+    allowedDomains: [...OEM_ALLOWED_DOMAINS],
+    domainRateLimits: { ...OEM_DOMAIN_RATE_LIMITS },
+    serviceConnectNamespace: 'web-acquisition-prod.local',
     retainData: true,
+    vpcId: process.env.PROD_VPC_ID || 'vpc-00000000000000000',
+    certificateArn: process.env.PROD_CERTIFICATE_ARN || 'arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000',
   },
 };

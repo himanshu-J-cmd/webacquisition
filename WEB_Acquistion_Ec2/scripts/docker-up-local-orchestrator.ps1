@@ -1,0 +1,2 @@
+[runtime-cooldown] break after 3.49h of scraping — sleeping 1409s (release_session=True) context=extract_111c-003-cylinder-head-rocker-cover-component-parts-vr30-hi-vr30-lo-1705-1907/callout/11041
+  [debug] session deleted: 0ade108c-d25f-4609-94a4-322af3d14e99

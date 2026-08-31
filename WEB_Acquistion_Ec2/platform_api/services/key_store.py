@@ -1,24 +1,4 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-import secrets
+﻿import secrets
 import redis.asyncio as aioredis
 
 
@@ -50,13 +30,28 @@ class KeyStore:
     async def revoke(self, api_key: str) -> bool:
         return bool(await self._redis.delete(f"{self.PREFIX}{api_key}"))
 
-    async def seed(self, api_key: str, quota: int) -> bool:
-        """Set a specific key in the store. No-op if the key already exists. Returns True if seeded."""
+    async def seed(self, api_key: str, quota: int, *, is_admin: bool = False) -> bool:
+        """Create a key or ensure an existing admin key has ``is_admin`` set.
+
+        Returns True only when a new key is created. If the key already exists
+        and *is_admin* is True but the admin flag is missing (e.g. manual Redis
+        seed), upgrades the key in place.
+        """
         key = f"{self.PREFIX}{api_key}"
         if await self._redis.exists(key):
+            if is_admin and not await self.is_admin(api_key):
+                await self._redis.hset(key, mapping={"is_admin": 1})
             return False
-        await self._redis.hset(key, mapping={"quota": quota, "used": 0})
+        mapping: dict = {"quota": quota, "used": 0}
+        if is_admin:
+            mapping["is_admin"] = 1
+        await self._redis.hset(key, mapping=mapping)
         return True
+
+    async def is_admin(self, api_key: str) -> bool:
+        """Return True if this key was bootstrapped with admin privileges."""
+        val = await self._redis.hget(f"{self.PREFIX}{api_key}", "is_admin")
+        return val in (b"1", "1", 1)
 
     async def increment_usage(self, api_key: str) -> int:
         return await self._redis.hincrby(f"{self.PREFIX}{api_key}", "used", 1)

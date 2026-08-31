@@ -1,102 +1,67 @@
 x-shared-env: &shared-env
   REDIS_URL: redis://redis:6379/0
-  CACHE_BACKEND: local_fs
-  CACHE_LOCAL_DIR: /cache
+  CACHE_BACKEND: ${CACHE_BACKEND:-local_fs}
+  CACHE_LOCAL_DIR: ${CACHE_LOCAL_DIR:-/cache}
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  S3_L1_BUCKET: ${S3_L1_BUCKET:-web-acquisition-platform-dev-l1-cache}
+  S3_L2_BUCKET: ${S3_L2_BUCKET:-web-acquisition-platform-dev-l2-cache}
   LOG_LEVEL: INFO
-  ENVIRONMENT: local
+  ENVIRONMENT: ${ENVIRONMENT:-local}
 
 services:
-  # ── External dependency: Firecrawl (unmodified upstream) ─────────────────
-  firecrawl:
-    image: ghcr.io/firecrawl/firecrawl:latest
-    restart: unless-stopped
-    environment:
-      HOST: "0.0.0.0"
-      PORT: "3002"
-      NUM_WORKERS_PER_QUEUE: "2"
-      REDIS_URL: redis://redis:6379/0
-      REDIS_RATE_LIMIT_URL: redis://redis:6379/0
-      PLAYWRIGHT_MICROSERVICE_URL: http://firecrawl-playwright:3000/scrape
-      NUQ_DATABASE_URL: postgresql://postgres:postgres@nuq-postgres:5432/postgres
-      NUQ_RABBITMQ_URL: amqp://rabbitmq:5672
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: postgres
-      POSTGRES_HOST: nuq-postgres
-      POSTGRES_PORT: "5432"
-      USE_DB_AUTHENTICATION: "false"
-      ENV: local
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-    networks:
-      - internal
-    # No ports exposed externally — only reachable from orchestrator
-    depends_on:
-      - redis
-      - firecrawl-playwright
-      - rabbitmq
-      - nuq-postgres
-
-  firecrawl-playwright:
-    image: ghcr.io/firecrawl/playwright-service:latest
-    restart: unless-stopped
-    environment:
-      PORT: "3000"
-    networks:
-      - internal
-
-  # ── Redis (domain locks, job state, token buckets) ───────────────────────
+  # ── Valkey (domain locks, job state, token buckets) ──────────────────────
   redis:
-    image: redis:7-alpine
+    image: valkey/valkey:7.2-alpine
     restart: unless-stopped
     volumes:
       - redis-data:/data
     networks:
       - internal
 
-  rabbitmq:
-    image: rabbitmq:3-management
-    restart: unless-stopped
-    networks:
-      - internal
-
-  nuq-postgres:
-    image: ghcr.io/firecrawl/nuq-postgres:latest
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: postgres
-    networks:
-      - internal
-
   # ── Egress Proxy ─────────────────────────────────────────────────────────
   egress-proxy:
     build:
-      context: .
-      dockerfile: egress_proxy/Dockerfile
+      context: ./egress_proxy
+      dockerfile: Dockerfile
+      additional_contexts:
+        shared: ./shared
     restart: unless-stopped
     environment:
       <<: *shared-env
       LISTEN_PORT: "8080"
-      RATE_LIMIT_ENABLED: "${RATE_LIMIT_ENABLED:-false}"
-      TARGET_429_BLOCK_ENABLED: "${TARGET_429_BLOCK_ENABLED:-false}"
-      # JSON: {"example.com": {"requests_per_second": 1, "burst": 3}}
-      DOMAIN_RATE_LIMITS: "${DOMAIN_RATE_LIMITS:-{}}"
+      # JSON per-domain limits; default token bucket is 1 rps / burst 3 (too low for SPAs).
+      # Override in .env — see .env.example DOMAIN_RATE_LIMITS.
+      DOMAIN_RATE_LIMITS: ${DOMAIN_RATE_LIMITS:-{}}
+      # Cloudflare-block email alerts (best-effort SNS). Empty = log-only.
+      ALERT_SNS_TOPIC_ARN: ${ALERT_SNS_TOPIC_ARN:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      # Local-only AWS creds for SNS publish (leave empty in AWS — task role is used there).
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    volumes:
+      # Persist mitmproxy CA so Windows trust install survives container recreate
+      - egress-proxy-certs:/home/appuser/.mitmproxy
     networks:
       - internal
     ports:
-      - "8080:8080"
+      # Local diagnostics only. Other services use the private Docker network.
+      - "127.0.0.1:8080:8080"
 
   # ── Browser Service ───────────────────────────────────────────────────────
   browser-service:
     build:
-      context: .
-      dockerfile: browser_service/Dockerfile
+      context: ./browser_service
+      dockerfile: Dockerfile
+      additional_contexts:
+        shared: ./shared
     restart: unless-stopped
     environment:
       <<: *shared-env
-      EGRESS_PROXY_URL: "${BROWSER_EGRESS_PROXY_URL:-http://egress-proxy:8080}"
+      EGRESS_PROXY_URL: http://egress-proxy:8080
       MAX_SESSIONS: "5"
+    volumes:
+      - egress-proxy-certs:/mitmproxy-certs:ro
     networks:
       - internal
     depends_on:
@@ -105,38 +70,90 @@ services:
   # ── Orchestrator ──────────────────────────────────────────────────────────
   orchestrator:
     build:
-      context: .
-      dockerfile: orchestrator/Dockerfile
+      context: ./orchestrator
+      dockerfile: Dockerfile
+      additional_contexts:
+        shared: ./shared
     restart: unless-stopped
+    # Browsers need shared memory — 2 g minimum for concurrent OEM sessions
+    shm_size: "2g"
+    env_file:
+      - path: .env
+        required: false
     environment:
       <<: *shared-env
-      FIRECRAWL_URL: "${FIRECRAWL_URL:-http://firecrawl:3002}"
-      BROWSER_SERVICE_URL: "${BROWSER_SERVICE_URL:-http://browser-service:8002}"
-      EGRESS_PROXY_URL: "${ORCHESTRATOR_EGRESS_PROXY_URL:-http://egress-proxy:8080}"
+      BROWSER_SERVICE_URL: http://browser-service:8002
+      EGRESS_PROXY_URL: http://egress-proxy:8080
+      EGRESS_PROXY_RETRY_ATTEMPTS: ${EGRESS_PROXY_RETRY_ATTEMPTS:-2}
+      EGRESS_PROXY_RETRY_DELAY_SECONDS: ${EGRESS_PROXY_RETRY_DELAY_SECONDS:-2.0}
+      EGRESS_PROXY_HEALTH_TIMEOUT_SECONDS: ${EGRESS_PROXY_HEALTH_TIMEOUT_SECONDS:-5.0}
+      MITMPROXY_CA_CERT: /mitmproxy-certs/mitmproxy-ca-cert.pem
+      HTML_CONVERTER_BACKEND: ${HTML_CONVERTER_BACKEND:-crawl4ai}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # v2.2 Enterprise
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-dev-jwt-secret-key-32-chars-min}
+      HMAC_SECRET: ${HMAC_SECRET:-local-dev-hmac-secret-key-32-chars-min}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-local-dev-encryption-key-32-chars-min}
+      APP_ENVELOPE_ENCRYPTION_ENABLED: ${APP_ENVELOPE_ENCRYPTION_ENABLED:-false}
+      ALLOWED_DOMAINS: ${ALLOWED_DOMAINS:-["kiatechinfo.snapon.com","*.snapon.com","nissan.oempartsonline.com","*.oempartsonline.com"]}
+      DOMAIN_POLICIES: ${DOMAIN_POLICIES:-{}}
+      SCRAPE_SESSION_TTL_SECONDS: ${SCRAPE_SESSION_TTL_SECONDS:-7200}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+      SIEM_ENDPOINT: ${SIEM_ENDPOINT:-}
+      # Cloudflare-block email alerts (best-effort SNS). Empty = log-only.
+      ALERT_SNS_TOPIC_ARN: ${ALERT_SNS_TOPIC_ARN:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      # Local-only AWS creds for SNS publish (leave empty in AWS — task role is used there).
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      METRICS_AUTH_REQUIRED: ${METRICS_AUTH_REQUIRED:-false}
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-password}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-password}
+      # Browser mode — "default" | "stealth" | "undetected"
+      CRAWL4AI_BROWSER_MODE: ${CRAWL4AI_BROWSER_MODE:-default}
+      # Set to "false" when using undetected mode (headful required for max evasion)
+      CRAWL4AI_HEADLESS: ${CRAWL4AI_HEADLESS:-true}
+      CRAWL4AI_ENABLE_STEALTH: ${CRAWL4AI_ENABLE_STEALTH:-false}
+      CRAWL4AI_ISOLATED_SESSIONS: ${CRAWL4AI_ISOLATED_SESSIONS:-true}
+      CRAWL4AI_MAX_BROWSER_SESSIONS: ${CRAWL4AI_MAX_BROWSER_SESSIONS:-25}
+      CRAWL4AI_MAX_CONCURRENT_SCRAPES: ${CRAWL4AI_MAX_CONCURRENT_SCRAPES:-25}
+      ACQUISITION_WINDOW_ENABLED: ${ACQUISITION_WINDOW_ENABLED:-true}
+      ACQUISITION_WINDOW_TIMEZONE: ${ACQUISITION_WINDOW_TIMEZONE:-Asia/Kolkata}
+      ACQUISITION_WINDOW_PURGE_HOUR: ${ACQUISITION_WINDOW_PURGE_HOUR:-1}
+      ACQUISITION_WINDOW_PURGE_MINUTE: ${ACQUISITION_WINDOW_PURGE_MINUTE:-30}
+      ACQUISITION_WINDOW_RESUME_HOUR: ${ACQUISITION_WINDOW_RESUME_HOUR:-9}
+      ACQUISITION_WINDOW_RESUME_MINUTE: ${ACQUISITION_WINDOW_RESUME_MINUTE:-0}
+      # CRAWL4AI_USER_DATA_DIR / USE_* — set in project .env via env_file (not host shell ${} interpolation)
     volumes:
-      - cache-data:/cache
+      - ./cache:/cache
+      - crawl4ai-profile:/data/crawl4ai-profile
+      # Same mitmproxy CA as egress-proxy — trusted TLS in orchestrator container
+      - egress-proxy-certs:/mitmproxy-certs:ro
     networks:
       - internal
     depends_on:
       - redis
-      - firecrawl
       - browser-service
       - egress-proxy
+    ports:
+      - "8001:8001"
 
   # ── Platform API (public ingress) ─────────────────────────────────────────
   platform-api:
     build:
-      context: .
-      dockerfile: platform_api/Dockerfile
+      context: ./platform_api
+      dockerfile: Dockerfile
+      additional_contexts:
+        shared: ./shared
     restart: unless-stopped
     environment:
       <<: *shared-env
       ORCHESTRATOR_URL: http://orchestrator:8001
       DEFAULT_QUOTA: "10000"
       # Comma-separated admin keys (override in .env)
-      ADMIN_API_KEYS: '["${ADMIN_API_KEY:-change-me-in-env}"]'
+      ADMIN_API_KEYS: ${ADMIN_API_KEYS:-["local-admin-api-key-32-chars-minimum"]}
     networks:
       - internal
       - public
@@ -149,6 +166,8 @@ services:
 volumes:
   redis-data:
   cache-data:
+  crawl4ai-profile:
+  egress-proxy-certs:
 
 networks:
   internal:

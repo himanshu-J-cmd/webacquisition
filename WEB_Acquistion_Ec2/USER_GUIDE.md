@@ -1,7 +1,3 @@
-# User Guide — Scraping Platform
-
-## Contents
-
 1. [Overview](#1-overview)
 2. [Getting Started](#2-getting-started)
    - 2.1 Obtain an API Key
@@ -9,6 +5,8 @@
    - 2.3 Authentication
 3. [Scraping a Single Page](#3-scraping-a-single-page)
 4. [Crawling Multiple Pages](#4-crawling-multiple-pages)
+   - 4.1 Streaming API (v.2.1)
+   - 4.2 Async Mode with Webhooks (v.2.1)
 5. [Browser Actions (SPA Pages)](#5-browser-actions-spa-pages)
 6. [Authenticating to Target Sites](#6-authenticating-to-target-sites)
 7. [LLM Enrichment](#7-llm-enrichment)
@@ -19,6 +17,8 @@
 12. [Python SDK Examples](#12-python-sdk-examples)
 13. [Admin Operations](#13-admin-operations)
 14. [Running Locally (POC Mode)](#14-running-locally-poc-mode)
+15. [Monitoring Dashboard (v.2.1)](#15-monitoring-dashboard-v21)
+16. [Architecture Notes (v.2)](#16-architecture-notes-v2)
 
 ---
 
@@ -32,7 +32,9 @@ The Scraping Platform extracts structured content from web pages and enriches it
 - **Site authentication** — log in once; tokens are refreshed transparently
 - **LLM enrichment** — pass extracted content to any supported AI provider for analysis
 
-All interaction happens through a single REST API. You never call Firecrawl or the browser service directly.
+All interaction happens through a single REST API. You never call Crawl4AI or the browser service directly.
+
+**Backend note:** As of v.2, the platform uses Crawl4AI (Apache-2.0) for content extraction, with in-house orchestration of multi-page crawls. All request/response shapes remain unchanged from v.1.
 
 ---
 
@@ -217,6 +219,8 @@ curl http://localhost:8000/crawl/f47ac10b-58cc-4372-a567-0e02b2c3d479 \
 
 If a crawl fails or is blocked, resubmit the **same request** (same `seed_url` + parameters). The platform serves already-fetched pages from the L1 cache and only requests the remaining pages from the network.
 
+**How resume works (v.2):** The platform maintains a frontier (URL queue) in Redis. When you resubmit, it loads the previous frontier, skips URLs already in the L1 cache, and continues fetching the remaining pages.
+
 ```bash
 # Re-submit the original crawl request
 curl -X POST http://localhost:8000/crawl \
@@ -244,6 +248,8 @@ curl -X DELETE http://localhost:8000/crawl/f47ac10b-58cc-4372-a567-0e02b2c3d479 
 ## 5. Browser Actions (SPA Pages)
 
 Many modern automotive sites use JavaScript to render content. The `actions` field on a `/scrape` request lets you script browser behaviour before extracting.
+
+**Note (v.2):** Rendered HTML is extracted using a pluggable converter backend (configurable by your operator — typically Crawl4AI, but can also be trafilatura or readability). The converter receives pre-rendered HTML; no outbound fetch occurs during HTML conversion.
 
 ### Available action types
 
@@ -518,7 +524,7 @@ All errors follow this shape:
 | `430` | Quota exceeded or per-domain rate limit | Wait and retry, or request a quota increase |
 | `504` | Orchestrator timeout | Increase `timeout_ms` or retry |
 | `531` | Target site unavailable or blocking | The site returned 429 or is down. Wait before retrying — the platform applies a 5-minute cooldown automatically |
-| `503` | Extraction service (Firecrawl) unavailable | Contact your platform operator |
+| `503` | Extraction service (Crawl4AI) unavailable | Contact your platform operator |
 | `502` | LLM provider error | Check the `detail` field for the upstream error message |
 
 ### 429 / 531 handling
@@ -810,7 +816,7 @@ make up
 # or: docker compose up --build -d
 ```
 
-First start takes 3–5 minutes to build images and pull Firecrawl.
+First start takes 2–4 minutes to build images and pull Crawl4AI.
 
 ### Seed your first API key
 
@@ -829,12 +835,18 @@ docker compose ps
 curl http://localhost:8000/health
 # → {"status":"ok","service":"platform-api"}
 
+# Check Crawl4AI extraction service
+curl http://localhost:8000/monitor/health
+# Expected response includes browser pool status
+
 # Run a test scrape
 curl -X POST http://localhost:8000/scrape \
   -H "X-API-Key: my-first-key" \
   -H "Content-Type: application/json" \
   -d '{"url": "https://example.com", "formats": ["markdown"]}'
 ```
+
+**Crawl4AI Health Note:** The platform uses Crawl4AI v0.8.0 for content extraction. If you see browser-related errors in logs (e.g., memory pressure), increase Docker's `--memory` allocation and the `shm_size: '1g'` setting in docker-compose.yml to `2g` or `3g`.
 
 ### View logs
 
@@ -879,3 +891,370 @@ To replay cached content through a new prompt without re-fetching:
 ```
 
 Then call `/enrich` with your updated prompt.
+
+---
+
+## 15. Monitoring Dashboard (v.2.1)
+
+The platform includes a real-time monitoring dashboard accessible at:
+
+```
+http://localhost:8000/dashboard/     (local)
+https://api.example.com/dashboard/   (production)
+```
+
+### Dashboard Features
+
+The dashboard displays:
+
+- **Crawl Metrics** — Pages fetched/failed, throughput, cache hit rate
+- **Resource Usage** — CPU %, memory %, browser pool utilization
+- **Browser Pool Status** — Visual representation of active vs. idle browser contexts
+- **Recent Errors** — Last 20 errors with type, URL, timestamp
+- **Connection Status** — Real-time WebSocket connection (auto-reconnects on drop)
+
+### Real-Time Metrics Endpoint
+
+Get current metrics snapshot (no WebSocket required):
+
+```bash
+curl http://localhost:8000/api/monitor/health
+```
+
+Response:
+
+```json
+{
+  "timestamp": "2026-05-15T10:30:00Z",
+  "pages_fetched": 25,
+  "pages_failed": 2,
+  "cache_hits": 8,
+  "cache_hit_rate": 0.32,
+  "throughput_pages_per_min": 15.4,
+  "cpu_percent": 45.2,
+  "memory_percent": 62.1,
+  "browser_pool": {
+    "available": 2,
+    "in_use": 3,
+    "capacity": 5,
+    "utilization_percent": 60.0
+  },
+  "recent_errors": [...]
+}
+```
+
+### Error Summary
+
+Get error counts by type:
+
+```bash
+curl http://localhost:8000/api/monitor/errors
+```
+
+Response:
+
+```json
+{
+  "error_summary": {
+    "network": 5,
+    "timeout": 3,
+    "extraction": 1
+  }
+}
+```
+
+### Status Indicator
+
+The dashboard status indicator changes color based on resource utilization:
+
+- **Green** — CPU < 80% AND Memory < 80%
+- **Orange** — CPU > 80% OR Memory > 80% (warning)
+- **Red** — CPU > 90% OR Memory > 90% (critical)
+
+---
+
+## 16. Async Crawling with Webhooks (v.2.1)
+
+### Fire-and-Forget Crawls
+
+For long-running crawls, you can request **async mode** instead of waiting for completion. The platform returns immediately and notifies your webhook when done.
+
+**Request:**
+
+```bash
+curl -X POST http://localhost:8000/api/crawl \
+  -H "X-API-Key: your-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "seed_url": "https://example.com",
+    "max_pages": 1000,
+    "async_mode": true,
+    "webhook_url": "https://webhook.example.com/callback",
+    "webhook_secret": "optional-secret-for-signing"
+  }'
+```
+
+**Response (202 Accepted):**
+
+```json
+{
+  "status": "202",
+  "job_id": "crawl-abc123def456",
+  "webhook_url": "https://webhook.example.com/callback",
+  "estimated_duration_seconds": 1200
+}
+```
+
+Store the `job_id` to check status later.
+
+### Webhook Delivery
+
+When the crawl completes, the platform calls your webhook endpoint with:
+
+**Request to your webhook:**
+
+```
+POST https://webhook.example.com/callback
+Content-Type: application/json
+X-Crawl-Signature: v1=hexadecimal-hmac-sha256
+
+{
+  "event": "crawl.completed",
+  "job_id": "crawl-abc123def456",
+  "timestamp": "2026-05-15T10:35:00Z",
+  "duration_seconds": 1205,
+  "result": {
+    "pages_fetched": 950,
+    "pages_failed": 50,
+    "cache_hits": 100,
+    "results_s3_url": "https://s3.amazonaws.com/bucket/crawl-abc123/results.json.gz?expires=...",
+    "results_s3_expires_at": "2026-05-16T10:35:00Z"
+  }
+}
+```
+
+### Webhook Signature Verification
+
+If you provided a `webhook_secret`, the platform signs the request with HMAC-SHA256. Verify it on your side:
+
+**Python example:**
+
+```python
+import hmac
+import hashlib
+import json
+
+def verify_webhook(request_body: str, signature_header: str, secret: str) -> bool:
+    """Verify webhook signature from platform."""
+    expected_sig = "v1=" + hmac.new(
+        secret.encode(),
+        request_body.encode(),
+        hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(signature_header, expected_sig)
+
+@app.post("/webhook/callback")
+async def receive_webhook(request: Request):
+    body = await request.body()
+    sig = request.headers.get("X-Crawl-Signature", "")
+    
+    if not verify_webhook(body, sig, "your-webhook-secret"):
+        return {"error": "Invalid signature"}, 401
+    
+    data = json.loads(body)
+    print(f"Crawl {data['job_id']} completed with {data['result']['pages_fetched']} pages")
+    return {"status": "received"}
+```
+
+### Retry Behavior
+
+The platform retries webhook delivery with **exponential backoff**:
+
+- Attempt 1: Immediate
+- Attempt 2: After 2 seconds
+- Attempt 3: After 4 seconds
+- Attempt 4: After 8 seconds
+- Attempt 5: After 16 seconds
+
+If all 5 attempts fail, the webhook is queued to a **Dead Letter Queue (DLQ)** for manual intervention.
+
+### Checking Job Status
+
+While waiting for webhook callback, check status:
+
+```bash
+curl http://localhost:8000/api/job/crawl-abc123def456 \
+  -H "X-API-Key: your-key"
+```
+
+Response:
+
+```json
+{
+  "job_id": "crawl-abc123def456",
+  "status": "running",
+  "start_time": "2026-05-15T10:30:00Z",
+  "mode": "async",
+  "webhook_url": "https://webhook.example.com/callback"
+}
+```
+
+Status values: `queued`, `running`, `completed`, `failed`
+
+---
+
+## 17. Streaming API (v.2.1)
+
+For real-time progress on large crawls, use **streaming mode** to receive results as they arrive:
+
+**Request:**
+
+```bash
+curl -X POST http://localhost:8000/api/crawl \
+  -H "X-API-Key: your-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "seed_url": "https://example.com",
+    "max_pages": 100,
+    "stream": true,
+    "per_domain_delay_ms": 500
+  }' -N
+```
+
+**Response (200 OK with streaming content):**
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/x-ndjson
+Transfer-Encoding: chunked
+
+{"page": 1, "url": "https://example.com", "status": "ok", "cached": false, "formats": {"markdown": "# Example\n...", "html": "<html>..."}}
+{"page": 2, "url": "https://example.com/blog", "status": "ok", "cached": false, "formats": {...}}
+{"page": 3, "url": "https://example.com/error-page", "status": "error", "error": "Connection timeout"}
+{"completed": true, "job_id": "crawl-xyz789", "pages_fetched": 2, "pages_failed": 1, "duration_seconds": 15, "timestamp": "2026-05-15T10:35:00Z"}
+```
+
+### Parsing Streaming Responses
+
+Each line is valid JSON. Process as NDJSON:
+
+**JavaScript:**
+
+```javascript
+async function crawlStream() {
+    const response = await fetch('/api/crawl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seed_url: 'https://example.com', stream: true }),
+    });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+
+        for (const line of lines) {
+            if (!line.trim()) continue;
+            const result = JSON.parse(line);
+            
+            if (result.completed) {
+                console.log(`Crawl complete: ${result.pages_fetched} pages`);
+                break;
+            }
+            
+            console.log(`${result.page}: ${result.url} (${result.status})`);
+        }
+    }
+}
+```
+
+**Python:**
+
+```python
+import requests
+import json
+
+response = requests.post(
+    'http://localhost:8000/api/crawl',
+    json={'seed_url': 'https://example.com', 'stream': True},
+    stream=True,
+    headers={'X-API-Key': 'your-key'},
+)
+
+for line in response.iter_lines():
+    if not line:
+        continue
+    result = json.loads(line)
+    
+    if result.get('completed'):
+        print(f"Done: {result['pages_fetched']} pages, {result['duration_seconds']}s")
+        break
+    
+    print(f"[{result['page']}] {result['url']} - {result['status']}")
+```
+
+### Per-Page Error Handling
+
+When `status: "error"`, check the `error` field:
+
+```json
+{"page": 5, "url": "...", "status": "error", "error": "Connection timeout after 30s"}
+```
+
+The crawl continues after each page error. You can:
+- Log errors and continue
+- Trigger alerts for critical errors
+- Implement per-page retry logic
+
+### Streaming vs. Blocking vs. Async
+
+| Feature | Streaming | Blocking | Async (Webhook) |
+|---------|-----------|----------|-----------------|
+| Response time | Immediate (first page in ~2s) | Wait for entire crawl | Immediate (202) |
+| Good for | Large crawls, live dashboards | Small crawls, batch | Background jobs |
+| Memory usage | O(1) per page | O(n) total pages | O(1) |
+| Max pages | Unlimited | Limited by response timeout | Unlimited |
+
+---
+
+## 16. Architecture Notes (v.2)
+
+### What changed from v.1
+
+**v.1 used Firecrawl (AGPL-3.0) as a separate service managing crawl state and link discovery.**
+
+**v.2 uses Crawl4AI (Apache-2.0) with in-house crawl orchestration.**
+
+From a user perspective, all endpoints, request/response shapes, and error codes remain identical. Internally:
+
+1. **Crawl state machine moved in-house** — The Orchestrator now owns the URL frontier, link discovery, and resume bookkeeping. You submit a crawl request; the platform maintains the frontier across retries.
+
+2. **HTML conversion is pluggable** — For action-heavy scrapes (Flow B), the rendered HTML can be converted by Crawl4AI's extractor, trafilatura, or readability. Your operator chooses the backend. All three produce the same `ExtractedDocument` shape.
+
+3. **Better observability** — Per-page retry counts, 429 detections, and frontier state are now first-class metrics in CloudWatch instead of parsed from backend logs.
+
+### Licensing
+
+- **Crawl4AI** (extraction backend): Apache-2.0
+- **Platform** (in-house code): Proprietary
+- **Trafilatura / Readability** (optional converters): Apache-2.0 / LGPL-3.0+
+
+If you're on-premise or air-gapped and need clarification on licensing, contact your operator.
+
+### Performance implications
+
+- **Crawl4AI startup**: ~1–2 seconds per page (similar to Firecrawl v.1)
+- **Link discovery**: Happens in-platform; no round-trip to an external service
+- **Resume performance**: Frontier is Redis-backed; resume is near-instant
+- **HTML conversion**: Same latency as v.1 (Crawl4AI), or faster if using trafilatura
+
+### If you're migrating from v.1
+
+No action required. Your API calls work unchanged. The `/crawl` endpoint still accepts the same request schema and returns the same response. Resume semantics are identical.

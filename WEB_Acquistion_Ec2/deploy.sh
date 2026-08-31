@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-#  deploy.sh  —  Automated AWS deployment for MOTOR Scraping Platform
+#  deploy.sh  —  Automated AWS deployment for Web Acquisition Platform
 #
 #  Usage:
-#    ./deploy.sh [--env dev|prod] [--dry-run] [--destroy]
-#                [--skip-bootstrap] [--skip-npm] [--help]
+#    ./deploy.sh --profile PROFILE [--env dev|prod] [--dry-run] [--destroy]
+#                [--skip-npm] [--help]
 #
 #  Required config (in .env.deploy or exported in shell):
-#    AWS_ACCOUNT, AWS_REGION, ADMIN_API_KEY
+#    ADMIN_API_KEY
 #
 #  Optional:
 #    ANTHROPIC_API_KEY, OPENAI_API_KEY
@@ -15,7 +15,7 @@
 #  First-time quickstart:
 #    cp .env.deploy.example .env.deploy   # edit values
 #    chmod +x deploy.sh
-#    ./deploy.sh --env dev
+#    ./deploy.sh --profile scraper-dev --env dev
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -30,9 +30,9 @@ B='\033[0;34m'; C='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 DEPLOY_ENV="dev"
+AWS_PROFILE_ARG=""
 DRY_RUN=false
 DESTROY=false
-SKIP_BOOTSTRAP=false
 SKIP_NPM=false
 
 # ── Logging (tee to file + stdout) ───────────────────────────────────────────
@@ -48,50 +48,49 @@ step() { echo -e "\n$(ts) ${BOLD}${B}═══ $* ═══${NC}"; }
 # ── Usage ─────────────────────────────────────────────────────────────────────
 usage() {
   cat <<'USAGE'
-deploy.sh — MOTOR Scraping Platform  ·  AWS Deployment Script
+deploy.sh — Web Acquisition Platform  ·  AWS Deployment Script
 
 Usage:
-  ./deploy.sh [OPTIONS]
+  ./deploy.sh --profile PROFILE [OPTIONS]
 
 Options:
   --env ENV           Target environment: dev or prod  (default: dev)
+  --profile PROFILE   AWS CLI/CDK profile name          (required)
   --dry-run           Synthesise CloudFormation templates but do not deploy
   --destroy           Tear down all stacks (prompts before deleting)
-  --skip-bootstrap    Skip CDK bootstrap (account already bootstrapped)
   --skip-npm          Skip npm ci in infra/ (node_modules already present)
   --help              Show this help
 
 Configuration (in .env.deploy or exported before running):
-  AWS_ACCOUNT         12-digit AWS account ID                  (required)
-  AWS_REGION          AWS region, e.g. us-east-1               (required)
   ADMIN_API_KEY       Initial platform admin API key            (required)
   ANTHROPIC_API_KEY   Anthropic API key                        (optional)
   OPENAI_API_KEY      OpenAI API key                           (optional)
 
 Architecture deployed:
-  Networking → ElastiCache → Data (S3/DynamoDB/Secrets) → ECS Cluster
+  Networking → ElastiCache → Data (S3/DynamoDB/KMS) → ECS Cluster
   → Egress Proxy → Browser Service → Orchestrator → Platform API (+ ALB)
 
 First-time setup:
   cp .env.deploy.example .env.deploy
   # Edit .env.deploy with real values
-  ./deploy.sh --env dev
-
-Subsequent deploys (no re-bootstrap):
-  ./deploy.sh --env dev --skip-bootstrap
+  ./deploy.sh --profile scraper-dev --env dev
 
 Teardown:
-  ./deploy.sh --env dev --destroy
+  ./deploy.sh --profile scraper-dev --env dev --destroy
 USAGE
 }
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --env)            DEPLOY_ENV="$2"; shift 2 ;;
+    --env)
+      [[ -n "${2:-}" ]] || die "--env requires a value: dev or prod"
+      DEPLOY_ENV="$2"; shift 2 ;;
+    --profile)
+      [[ -n "${2:-}" ]] || die "--profile requires a profile name"
+      AWS_PROFILE_ARG="$2"; shift 2 ;;
     --dry-run)        DRY_RUN=true;    shift ;;
     --destroy)        DESTROY=true;    shift ;;
-    --skip-bootstrap) SKIP_BOOTSTRAP=true; shift ;;
     --skip-npm)       SKIP_NPM=true;   shift ;;
     --help|-h)        usage; exit 0 ;;
     *) die "Unknown option: $1  (run --help for usage)" ;;
@@ -112,6 +111,8 @@ if [[ -f "$ENV_FILE" ]]; then
   source "$ENV_FILE"
   set +o allexport
 fi
+
+API_KEYS_SECRET_NAME="web-acquisition-platform-${DEPLOY_ENV}-api-keys"
 
 # ── Pre-flight checks ─────────────────────────────────────────────────────────
 step "Pre-flight checks"
@@ -155,9 +156,9 @@ need_var() {
     || die "Required variable '$1' is not set.  Add it to .env.deploy or export it."
 }
 
-need_var AWS_ACCOUNT
-need_var AWS_REGION
 need_var ADMIN_API_KEY
+[[ -n "$AWS_PROFILE_ARG" ]] \
+  || die "Required argument '--profile PROFILE' is missing."
 
 [[ ${#ADMIN_API_KEY} -ge 16 ]] \
   || die "ADMIN_API_KEY must be at least 16 characters (got ${#ADMIN_API_KEY})."
@@ -168,32 +169,32 @@ need_var ADMIN_API_KEY
   || warn "OPENAI_API_KEY not set — OpenAI enrichment will be unavailable"
 
 info "Environment  : $DEPLOY_ENV"
-info "Account      : $AWS_ACCOUNT"
-info "Region       : $AWS_REGION"
+info "Profile      : $AWS_PROFILE_ARG"
 info "Stack prefix : $STACK_PREFIX"
+info "API key secret: $API_KEYS_SECRET_NAME"
 ok "Configuration valid"
 
 # ── AWS credential check ──────────────────────────────────────────────────────
 step "Verifying AWS credentials"
 
-CALLER_JSON=$(aws sts get-caller-identity --output json 2>&1) \
-  || die "AWS credentials not configured or invalid.  Run 'aws configure' or set AWS_PROFILE."
+AWS_PROFILE_ARGS=(--profile "$AWS_PROFILE_ARG")
+CDK_PROFILE_ARGS=(--profile "$AWS_PROFILE_ARG")
+# Ignore ambient AWS_PROFILE and pass the selected profile explicitly.
+export -n AWS_PROFILE 2>/dev/null || true
+
+CALLER_JSON=$(aws sts get-caller-identity "${AWS_PROFILE_ARGS[@]}" --output json 2>&1) \
+  || die "AWS credentials not configured or invalid for profile '$AWS_PROFILE_ARG'.  Run 'aws configure --profile $AWS_PROFILE_ARG'."
 
 if $HAS_JQ; then
   ACTUAL_ACCT=$(echo "$CALLER_JSON" | jq -r '.Account')
   CALLER_ARN=$(echo  "$CALLER_JSON" | jq -r '.Arn')
 else
-  ACTUAL_ACCT=$(aws sts get-caller-identity --query Account --output text)
-  CALLER_ARN=$(aws  sts get-caller-identity --query Arn     --output text)
+  ACTUAL_ACCT=$(aws sts get-caller-identity "${AWS_PROFILE_ARGS[@]}" --query Account --output text)
+  CALLER_ARN=$(aws  sts get-caller-identity "${AWS_PROFILE_ARGS[@]}" --query Arn     --output text)
 fi
 
-[[ "$ACTUAL_ACCT" == "$AWS_ACCOUNT" ]] \
-  || die "Account mismatch: credentials map to $ACTUAL_ACCT but AWS_ACCOUNT=$AWS_ACCOUNT"
-
 ok "Authenticated as $CALLER_ARN"
-
-export CDK_DEFAULT_ACCOUNT="$AWS_ACCOUNT"
-export CDK_DEFAULT_REGION="$AWS_REGION"
+info "Credential account: $ACTUAL_ACCT"
 
 # ── Destroy mode ──────────────────────────────────────────────────────────────
 if $DESTROY; then
@@ -208,7 +209,7 @@ if $DESTROY; then
   read -r CONFIRM
   [[ "$CONFIRM" == "destroy $DEPLOY_ENV" ]] || { info "Aborted — nothing deleted."; exit 0; }
 
-  (cd "$INFRA_DIR" && npx cdk destroy --all --force -c "env=$DEPLOY_ENV")
+  (cd "$INFRA_DIR" && npx cdk destroy --all --force -c "env=$DEPLOY_ENV" "${CDK_PROFILE_ARGS[@]}")
   ok "All stacks for '$DEPLOY_ENV' destroyed"
   exit 0
 fi
@@ -225,19 +226,9 @@ if ! $SKIP_NPM; then
   fi
 fi
 
-# ── CDK Bootstrap ─────────────────────────────────────────────────────────────
-if ! $SKIP_BOOTSTRAP; then
-  step "CDK bootstrap  (account=$AWS_ACCOUNT  region=$AWS_REGION)"
-  info "Bootstrapping is idempotent — safe to re-run."
-  (cd "$INFRA_DIR" && npx cdk bootstrap \
-    "aws://$AWS_ACCOUNT/$AWS_REGION" \
-    --cloudformation-execution-policies "arn:aws:iam::aws:policy/AdministratorAccess")
-  ok "CDK bootstrap complete"
-fi
-
 # ── CDK Synth ─────────────────────────────────────────────────────────────────
 step "Synthesising CloudFormation templates"
-(cd "$INFRA_DIR" && npx cdk synth -c "env=$DEPLOY_ENV" --quiet)
+(cd "$INFRA_DIR" && npx cdk synth -c "env=$DEPLOY_ENV" --quiet "${CDK_PROFILE_ARGS[@]}")
 ok "Synthesis successful — templates written to infra/cdk.out/"
 
 if $DRY_RUN; then
@@ -254,7 +245,8 @@ info "Subsequent deploys (code changes only): ~5–10 min."
   --all \
   -c "env=$DEPLOY_ENV" \
   --require-approval never \
-  --outputs-file "$OUTPUTS_FILE")
+  --outputs-file "$OUTPUTS_FILE" \
+  "${CDK_PROFILE_ARGS[@]}")
 
 ok "All stacks deployed"
 
@@ -282,7 +274,7 @@ else
 fi
 
 # ── Populate Secrets Manager ──────────────────────────────────────────────────
-step "Populating AWS Secrets Manager  (secret: scraper/platform)"
+step "Populating AWS Secrets Manager  (secret: $API_KEYS_SECRET_NAME)"
 
 SECRET_JSON=$(python3 - \
     "$ADMIN_API_KEY" \
@@ -298,8 +290,8 @@ PYEOF
 )
 
 VERSION_ID=$(aws secretsmanager put-secret-value \
-  --region "$AWS_REGION" \
-  --secret-id "scraper/platform" \
+  "${AWS_PROFILE_ARGS[@]}" \
+  --secret-id "$API_KEYS_SECRET_NAME" \
   --secret-string "$SECRET_JSON" \
   --query VersionId \
   --output text)
@@ -310,7 +302,7 @@ ok "Secret updated  (version: $VERSION_ID)"
 step "Triggering Platform API redeployment  (loads secrets on startup)"
 
 CLUSTER_ARN=$(aws ecs list-clusters \
-  --region "$AWS_REGION" \
+  "${AWS_PROFILE_ARGS[@]}" \
   --query "clusterArns[?contains(@, '${STACK_PREFIX}-Cluster')]" \
   --output text 2>/dev/null | awk '{print $1}' || true)
 
@@ -320,17 +312,17 @@ else
   ok "ECS cluster: $CLUSTER_ARN"
 
   PLATFORM_SVC=$(aws ecs list-services \
+    "${AWS_PROFILE_ARGS[@]}" \
     --cluster "$CLUSTER_ARN" \
-    --region  "$AWS_REGION" \
     --query   "serviceArns[?contains(@, 'latform')]" \
     --output  text 2>/dev/null | awk '{print $1}' || true)
 
   if [[ -n "$PLATFORM_SVC" ]]; then
     aws ecs update-service \
+      "${AWS_PROFILE_ARGS[@]}" \
       --cluster "$CLUSTER_ARN" \
       --service "$PLATFORM_SVC" \
       --force-new-deployment \
-      --region  "$AWS_REGION" \
       --output  text \
       --query   "service.status" \
       | xargs -I{} info "Platform API redeployment triggered  (status: {})"
@@ -346,8 +338,8 @@ step "Waiting for ECS services to stabilise  (timeout: 10 min)"
 if [[ -n "${CLUSTER_ARN:-}" ]]; then
   # Collect all service ARNs (AWS CLI paginates; head -20 is a safety cap)
   SERVICES=$(aws ecs list-services \
+    "${AWS_PROFILE_ARGS[@]}" \
     --cluster "$CLUSTER_ARN" \
-    --region  "$AWS_REGION" \
     --query   "serviceArns" \
     --output  text 2>/dev/null | tr '\t' ' ' || true)
 
@@ -355,9 +347,9 @@ if [[ -n "${CLUSTER_ARN:-}" ]]; then
     info "Waiting on: $(echo "$SERVICES" | tr ' ' '\n' | sed 's|.*/||' | tr '\n' ' ')"
     # shellcheck disable=SC2086
     aws ecs wait services-stable \
+      "${AWS_PROFILE_ARGS[@]}" \
       --cluster  "$CLUSTER_ARN" \
       --services $SERVICES \
-      --region   "$AWS_REGION" \
     && ok "All ECS services stable" \
     || warn "ECS wait timed out — services may still be starting. Check CloudWatch Logs."
   else
@@ -403,8 +395,8 @@ echo -e "${BOLD}${G}╚═══════════════════
 echo ""
 [[ -n "$ALB_URL" ]]      && printf "  %-18s %s\n" "Platform API URL"  "$ALB_URL"
 printf "  %-18s %s\n"   "Admin API key"     "$ADMIN_API_KEY"
-printf "  %-18s %s\n"   "Region"            "$AWS_REGION"
-printf "  %-18s %s\n"   "Account"           "$AWS_ACCOUNT"
+printf "  %-18s %s\n"   "Account"           "$ACTUAL_ACCT"
+printf "  %-18s %s\n"   "AWS profile"       "$AWS_PROFILE_ARG"
 printf "  %-18s %s\n"   "Deploy log"        "$LOG_FILE"
 printf "  %-18s %s\n"   "Stack outputs"     "$OUTPUTS_FILE"
 echo ""
@@ -423,11 +415,11 @@ if [[ -n "$ALB_URL" ]]; then
 fi
 echo ""
 echo -e "  ${BOLD}Stream service logs:${NC}"
-echo "    aws logs tail /scraper/platform-api --region $AWS_REGION --follow"
+echo "    aws logs tail /scraper/platform-api --profile $AWS_PROFILE_ARG --follow"
 echo ""
 echo -e "  ${BOLD}Update a single service (e.g. after code change):${NC}"
-echo "    ./deploy.sh --env $DEPLOY_ENV --skip-bootstrap"
+echo "    ./deploy.sh --profile $AWS_PROFILE_ARG --env $DEPLOY_ENV"
 echo ""
 echo -e "  ${BOLD}Teardown:${NC}"
-echo "    ./deploy.sh --env $DEPLOY_ENV --destroy"
+echo "    ./deploy.sh --profile $AWS_PROFILE_ARG --env $DEPLOY_ENV --destroy"
 echo ""

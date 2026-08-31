@@ -1,30 +1,17 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-import httpx
+﻿import httpx
+from orchestrator.services.egress_proxy import is_proxy_connection_error
+from orchestrator.services.browser_lifecycle import (
+    is_browser_closed_error,
+    is_page_navigating_error,
+)
 from shared.exceptions import (
     TargetBlockedError,
     FirecrawlUnavailableError,
+    EgressProxyUnavailableError,
     RateLimitError,
     PlatformError,
 )
+from shared.domain_block import parse_blocked_reason
 
 
 def map_upstream_error(exc: Exception, domain: str = "") -> PlatformError:
@@ -34,11 +21,21 @@ def map_upstream_error(exc: Exception, domain: str = "") -> PlatformError:
     if isinstance(exc, httpx.TimeoutException):
         return TargetBlockedError(f"Request to {domain} timed out")
 
-    if isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError)):
+    if isinstance(exc, httpx.ConnectError):
         return FirecrawlUnavailableError(str(exc))
+
+    message = str(exc)
+    if is_proxy_connection_error(message):
+        return EgressProxyUnavailableError(upstream_detail=message)
 
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
+        if status == 531:
+            reason = (
+                parse_blocked_reason(exc.response.content)
+                or f"Target blocked for {domain}"
+            )
+            return TargetBlockedError(reason, domain=domain, block_reason=reason)
         if status == 429:
             return TargetBlockedError(f"429 from {domain}")
         if status in (401, 403):
@@ -46,5 +43,13 @@ def map_upstream_error(exc: Exception, domain: str = "") -> PlatformError:
             return AuthRefreshError(domain)
         if status >= 500:
             return FirecrawlUnavailableError(f"upstream {status}")
+
+    if is_browser_closed_error(exc):
+        return FirecrawlUnavailableError(str(exc), session_lost=True)
+
+    if is_page_navigating_error(exc):
+        return FirecrawlUnavailableError(
+            f"Page still navigating after actions; retry the scrape: {exc}"
+        )
 
     return TargetBlockedError(str(exc))

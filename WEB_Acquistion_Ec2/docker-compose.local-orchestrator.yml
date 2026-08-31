@@ -1,0 +1,22 @@
+# Run: docker compose -f docker-compose.yml -f docker-compose.local-orchestrator.yml up -d
+# Orchestrator runs on the host (see scripts/run-orchestrator-local.ps1) for local Chromium/Crawl4AI.
+
+services:
+  orchestrator:
+    profiles:
+      - orchestrator-in-docker
+
+  redis:
+    ports:
+      - "6379:6379"
+
+  browser-service:
+    ports:
+      - "8002:8002"
+
+  platform-api:
+    environment:
+      ORCHESTRATOR_URL: http://host.docker.internal:8001
+    depends_on: !reset
+      redis:
+        condition: service_started

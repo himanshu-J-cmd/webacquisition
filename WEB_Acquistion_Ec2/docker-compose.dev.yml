@@ -1,0 +1,7 @@
+﻿# Local dev overrides — lighter concurrency than production docker-compose.
+services:
+  orchestrator:
+    shm_size: "1g"
+    environment:
+      CRAWL4AI_MAX_BROWSER_SESSIONS: "3"
+      CRAWL4AI_MAX_CONCURRENT_SCRAPES: "3"

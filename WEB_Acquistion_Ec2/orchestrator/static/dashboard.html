@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Crawl4AI Monitoring Dashboard</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #333;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        .header {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+
+        .header h1 {
+            font-size: 24px;
+            margin-bottom: 10px;
+        }
+
+        .status-indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+            animation: pulse 2s infinite;
+        }
+
+        .status-indicator.healthy {
+            background-color: #4caf50;
+        }
+
+        .status-indicator.warning {
+            background-color: #ff9800;
+        }
+
+        .status-indicator.error {
+            background-color: #f44336;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+
+        .metric-card {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+
+        .metric-card h3 {
+            font-size: 12px;
+            color: #666;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 10px;
+        }
+
+        .metric-value {
+            font-size: 28px;
+            font-weight: bold;
+            color: #667eea;
+            margin-bottom: 10px;
+        }
+
+        .metric-subtext {
+            font-size: 12px;
+            color: #999;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background-color: #eee;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-top: 10px;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #667eea, #764ba2);
+            transition: width 0.3s ease;
+        }
+
+        .browser-pool {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+
+        .browser-pool h2 {
+            font-size: 16px;
+            margin-bottom: 15px;
+        }
+
+        .pool-visual {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 15px;
+            flex-wrap: wrap;
+        }
+
+        .browser {
+            width: 40px;
+            height: 40px;
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            font-weight: bold;
+            color: white;
+        }
+
+        .browser.active {
+            background-color: #4caf50;
+        }
+
+        .browser.idle {
+            background-color: #ddd;
+            color: #999;
+        }
+
+        .errors-section {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+
+        .errors-section h2 {
+            font-size: 16px;
+            margin-bottom: 15px;
+        }
+
+        .error-item {
+            padding: 10px;
+            border-left: 3px solid #f44336;
+            background-color: #fafafa;
+            margin-bottom: 10px;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+
+        .error-item strong {
+            color: #f44336;
+        }
+
+        .error-item .url {
+            color: #666;
+            font-family: monospace;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .error-item .timestamp {
+            color: #999;
+            font-size: 11px;
+        }
+
+        .no-errors {
+            color: #999;
+            padding: 20px;
+            text-align: center;
+        }
+
+        .connection-status {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: white;
+            padding: 12px 16px;
+            border-radius: 4px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .connection-status .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            animation: pulse 2s infinite;
+        }
+
+        .connection-status.connected .dot {
+            background-color: #4caf50;
+        }
+
+        .connection-status.disconnected .dot {
+            background-color: #f44336;
+            animation: none;
+        }
+
+        @media (max-width: 768px) {
+            .metrics-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .metric-card h3 {
+                font-size: 10px;
+            }
+
+            .metric-value {
+                font-size: 20px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>
+                <span class="status-indicator healthy" id="statusIndicator"></span>
+                Crawl4AI Monitoring Dashboard
+            </h1>
+            <p style="color: #666; font-size: 12px;" id="lastUpdate"></p>
+        </div>
+
+        <div class="metrics-grid">
+            <div class="metric-card">
+                <h3>Pages Fetched</h3>
+                <div class="metric-value" id="pagesFetched">0</div>
+                <div class="metric-subtext" id="fetchedSubtext">in current session</div>
+            </div>
+
+            <div class="metric-card">
+                <h3>Pages Failed</h3>
+                <div class="metric-value" id="pagesFailed">0</div>
+                <div class="metric-subtext" id="failedSubtext">errors in current session</div>
+            </div>
+
+            <div class="metric-card">
+                <h3>Throughput</h3>
+                <div class="metric-value" id="throughput">0.0</div>
+                <div class="metric-subtext">pages per minute</div>
+            </div>
+
+            <div class="metric-card">
+                <h3>Cache Hit Rate</h3>
+                <div class="metric-value" id="cacheHitRate">0%</div>
+                <div class="metric-subtext" id="cacheHits">0 hits</div>
+            </div>
+
+            <div class="metric-card">
+                <h3>CPU Usage</h3>
+                <div class="metric-value" id="cpuPercent">0%</div>
+                <div class="progress-bar">
+                    <div class="progress-fill" id="cpuBar" style="width: 0%"></div>
+                </div>
+            </div>
+
+            <div class="metric-card">
+                <h3>Memory Usage</h3>
+                <div class="metric-value" id="memoryPercent">0%</div>
+                <div class="progress-bar">
+                    <div class="progress-fill" id="memoryBar" style="width: 0%"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="browser-pool">
+            <h2>Browser Pool Status</h2>
+            <div class="pool-visual" id="browserPoolVisual"></div>
+            <div style="color: #666; font-size: 12px;">
+                <strong id="poolStats">0 active, 5 available</strong>
+                <br>
+                <span id="poolWarning" style="color: #ff9800; display: none;">⚠️ High utilization - consider scaling</span>
+            </div>
+        </div>
+
+        <div class="errors-section">
+            <h2>Recent Errors</h2>
+            <div id="errorsList">
+                <div class="no-errors">No errors in this session</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="connection-status" id="connectionStatus">
+        <div class="dot"></div>
+        <span>Connecting...</span>
+    </div>
+
+    <script src="dashboard.js"></script>
+</body>
+</html>

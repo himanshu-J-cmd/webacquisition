@@ -1,24 +1,4 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-from fastapi import APIRouter, Depends, Request, HTTPException
+﻿from fastapi import APIRouter, Depends, Request, HTTPException
 from platform_api.dependencies import require_admin
 from platform_api.models.responses import AdminKeyResponse, AdminUsageResponse, ErrorResponse
 
@@ -57,7 +37,10 @@ async def key_usage(api_key: str, request: Request):
 async def release_lock(domain: str, request: Request):
     settings = request.app.state.settings
     import httpx
+    headers = {}
+    if "authorization" in request.headers:
+        headers["Authorization"] = request.headers["authorization"]
     async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.delete(f"{settings.orchestrator_url}/admin/locks/{domain}")
+        resp = await client.delete(f"{settings.orchestrator_url}/admin/locks/{domain}", headers=headers)
     if resp.status_code not in (200, 204):
         raise HTTPException(status_code=resp.status_code, detail="Failed to release lock")

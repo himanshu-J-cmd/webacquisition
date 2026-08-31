@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0",
+  "assessment_date": "2026-08-21",
+  "review_due": "2026-11-06",
+  "scope": "egress_proxy/requirements.txt and the mitmdump container runtime (mitmproxy==12.2.3)",
+  "decision_source": "Local upgrade test: mitmproxy 12.2.3 + cryptography==50.0.0 Docker override",
+  "evidence": {
+    "resolved_mitmproxy": "12.2.3",
+    "resolved_cryptography": "50.0.0",
+    "resolved_pyopenssl": "26.2.0",
+    "cryptography_50_compatible": true,
+    "https_proxy_smoke": "example.com http_code=200",
+    "health": "ok"
+  },
+  "remediations": [
+    {
+      "package": "cryptography",
+      "reported_versions": ["43.0.3", "48.0.1"],
+      "manifest": "egress_proxy/requirements-security.txt",
+      "status": "remediated",
+      "fixed_version": "50.0.0",
+      "control": "Installed with --no-deps after mitmproxy 12.2.3 resolve; Dockerfile asserts exact version"
+    },
+    {
+      "package": "mitmproxy",
+      "reported_version": "10.4.2",
+      "status": "remediated",
+      "fixed_version": "12.2.3",
+      "control": "egress_proxy/requirements.txt pin upgraded; local smoke + unit tests passed"
+    }
+  ],
+  "deferred": [],
+  "accepted_false_positives": [
+    {
+      "package": "h2",
+      "manifest": "egress_proxy/requirements.txt",
+      "status": "accepted_residual_risk",
+      "rationale": "HTTP/2 is left enabled so OEM sites that negotiate ALPN h2 (PartsLink24, Ford IdP) complete login through mitmproxy. Compose host port remains loopback-only. Cryptography 50.0.0 and mitmproxy 12.2.3 remediations are unchanged.",
+      "verification": [
+        "egress_proxy/Dockerfile CMD does not set http2=false",
+        "docker-compose.yml publishes egress port 8080 on 127.0.0.1 only"
+      ],
+      "advisory_ids": ["CVE-2026-71554", "GHSA-6hr6-w5qg-qmwg", "PYSEC-2026-1435", "PYSEC-2026-3628"]
+    }
+  ],
+    "notes": [
+    "msgpack/tornado findings remain configuration-dependent under mitmdump; reconfirm if entrypoint changes to mitmweb.",
+    "HTTP/2 is enabled so Ford/Mini OEM login through egress can complete; h2 advisories are accepted residual risk, not a rollback of cryptography 50.0.0."
+  ]
+}

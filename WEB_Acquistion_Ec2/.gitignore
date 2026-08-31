@@ -32,6 +32,8 @@ htmlcov/
 .env.deploy
 cdk-outputs.json
 deploy.log
+tmp_*.json
+crawl_result.json
 
 # IDE
 .vscode/

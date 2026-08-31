@@ -1,0 +1,8 @@
+Dockerfile
+.dockerignore
+tests
+tests/**
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo

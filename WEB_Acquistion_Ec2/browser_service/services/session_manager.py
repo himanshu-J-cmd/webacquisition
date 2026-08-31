@@ -1,62 +1,11 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-import asyncio
+﻿import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any
-
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page
-from playwright_stealth import Stealth
-
 from browser_service.models.session import SessionInfo
+from shared.domain_block import ACQ_SESSION_HEADER
 from shared.exceptions import SessionExpiredError
-
-
-_STEALTH_CONTEXT_OPTIONS: dict[str, Any] = {
-    "viewport": {"width": 733, "height": 631},
-    "locale": "en-US",
-    "timezone_id": "America/New_York",
-    "user_agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "extra_http_headers": {
-        "Accept-Language": "en-US,en;q=0.9",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "sec-ch-ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-        "sec-ch-ua-mobile": "?0",
-        "sec-ch-ua-platform": '"Windows"',
-    },
-}
-
-_STEALTH_BROWSER_ARGS = [
-    "--disable-blink-features=AutomationControlled",
-    "--no-sandbox",
-    "--disable-dev-shm-usage",
-    "--disable-infobars",
-    "--disable-extensions",
-]
-
-_STEALTH = Stealth()
 
 
 class SessionManager:
@@ -71,12 +20,8 @@ class SessionManager:
         self._max_sessions = max_sessions
         self._max_duration_s = max_duration_s
         self._inactivity_s = inactivity_timeout_s
-        self._proxy_url = (
-            proxy_url
-            if proxy_url and proxy_url.strip().lower() not in {"none", "null", "false", "0"}
-            else None
-        )
-        self._browser_args = browser_args or ["--no-sandbox"]
+        self._proxy_url = proxy_url
+        self._browser_args = list(browser_args or ["--no-sandbox", "--disable-dev-shm-usage"])
 
         self._playwright = None
         self._browser: Browser | None = None
@@ -85,11 +30,62 @@ class SessionManager:
 
     async def start(self):
         self._playwright = await async_playwright().start()
-        launch_opts = {"args": self._browser_args, "headless": True}
+        launch_opts = {
+            "args": self._browser_args + ["--disable-blink-features=AutomationControlled"],
+            "headless": True,
+            "channel": "chrome",
+        }
         if self._proxy_url:
             launch_opts["proxy"] = {"server": self._proxy_url}
-        self._browser = await self._playwright.chromium.launch(**launch_opts)
+            launch_opts["args"] = launch_opts["args"] + [
+                "--ignore-certificate-errors",
+                "--ignore-certificate-errors-spki-list",
+            ]
+        try:
+            self._browser = await self._playwright.chromium.launch(**launch_opts)
+        except Exception:
+            launch_opts.pop("channel", None)
+            self._browser = await self._playwright.chromium.launch(**launch_opts)
         asyncio.create_task(self._reap_loop())
+
+    async def _new_context(
+        self,
+        *,
+        headless: bool | None,
+        browser_mode: str,
+        enable_stealth: bool,
+        session_id: str | None = None,
+    ):
+        mode = (browser_mode or "default").strip().lower()
+        use_stealth = enable_stealth or mode in ("stealth", "undetected")
+        context_args: dict = {
+            "viewport": {"width": 1920, "height": 1080},
+            "user_agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "locale": "en-US",
+        }
+        if self._proxy_url:
+            context_args["ignore_https_errors"] = True
+        extra_headers: dict[str, str] = {}
+        if use_stealth:
+            extra_headers.update({
+                "Accept-Language": "en-US,en;q=0.9",
+                "Sec-Fetch-Dest": "document",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "none",
+                "Sec-Fetch-User": "?1",
+            })
+        # Tag every request from this context — including third-party subresources —
+        # so the egress proxy can name the session in a target-block alert. Context
+        # headers are per-session here, so attribution is exact. The proxy strips the
+        # header before it reaches the target site.
+        if session_id:
+            extra_headers[ACQ_SESSION_HEADER] = session_id
+        if extra_headers:
+            context_args["extra_http_headers"] = extra_headers
+        return await self._browser.new_context(**context_args)
 
     async def stop(self):
         for entry in list(self._sessions.values()):
@@ -100,44 +96,85 @@ class SessionManager:
         if self._playwright:
             await self._playwright.stop()
 
-    async def create_session(self, headed_browser: bool = False, stealth: bool = False) -> str:
-        use_stealth = stealth or headed_browser
+    async def create_session(
+        self,
+        *,
+        headless: bool | None = None,
+        browser_mode: str = "default",
+        enable_stealth: bool = False,
+        acq_session_id: str | None = None,
+    ) -> str:
         async with self._lock:
             await self._evict_expired()
             if len(self._sessions) >= self._max_sessions:
-                oldest = min(self._sessions.items(), key=lambda x: x[1]["created_at"])
+                evictable = [
+                    (sid, entry)
+                    for sid, entry in self._sessions.items()
+                    if int(entry.get("in_use", 0)) == 0
+                ]
+                if not evictable:
+                    raise RuntimeError(
+                        f"Browser service session pool full ({self._max_sessions}); "
+                        "all sessions are in use"
+                    )
+                oldest = min(evictable, key=lambda x: x[1]["created_at"])
                 await self._close_session(oldest[0])
 
             session_id = str(uuid.uuid4())
-            browser = self._browser
-            owned_browser: Browser | None = None
-            if headed_browser or use_stealth:
-                browser_args = list(
-                    dict.fromkeys(self._browser_args + (_STEALTH_BROWSER_ARGS if use_stealth else []))
-                )
-                launch_opts = {"args": browser_args, "headless": not headed_browser}
-                if self._proxy_url:
-                    launch_opts["proxy"] = {"server": self._proxy_url}
-                owned_browser = await self._playwright.chromium.launch(**launch_opts)
-                browser = owned_browser
-
-            context_options: dict[str, Any] = {"ignore_https_errors": True}
-            if use_stealth:
-                context_options.update(_STEALTH_CONTEXT_OPTIONS)
-            context = await browser.new_context(**context_options)
-            if use_stealth:
-                await self._apply_stealth(context)
+            context = await self._new_context(
+                headless=headless,
+                browser_mode=browser_mode,
+                enable_stealth=enable_stealth,
+                # Prefer the caller's acquisition session: an alert should name the
+                # scrape that triggered it, not this service's internal session.
+                session_id=acq_session_id or session_id,
+            )
             page = await context.new_page()
             now = datetime.now(timezone.utc)
             self._sessions[session_id] = {
                 "context": context,
                 "page": page,
-                "browser": owned_browser,
                 "created_at": now,
                 "last_active": now,
-                "stealth": use_stealth,
+                "in_use": 0,
             }
             return session_id
+
+    @asynccontextmanager
+    async def scoped_session(
+        self,
+        *,
+        headless: bool | None = None,
+        browser_mode: str = "default",
+        enable_stealth: bool = False,
+        acq_session_id: str | None = None,
+    ):
+        session_id = await self.create_session(
+            headless=headless,
+            browser_mode=browser_mode,
+            enable_stealth=enable_stealth,
+            acq_session_id=acq_session_id,
+        )
+        try:
+            yield session_id
+        finally:
+            await self.close_session(session_id)
+
+    @asynccontextmanager
+    async def use_page(self, session_id: str):
+        async with self._lock:
+            self._check_alive(session_id)
+            entry = self._sessions[session_id]
+            entry["in_use"] = int(entry.get("in_use", 0)) + 1
+            entry["last_active"] = datetime.now(timezone.utc)
+            page = entry["page"]
+        try:
+            yield page
+        finally:
+            async with self._lock:
+                if session_id in self._sessions:
+                    entry = self._sessions[session_id]
+                    entry["in_use"] = max(0, int(entry.get("in_use", 0)) - 1)
 
     async def get_page(self, session_id: str) -> Page:
         self._check_alive(session_id)
@@ -163,18 +200,16 @@ class SessionManager:
         entry = self._sessions.pop(session_id, None)
         if entry:
             await entry["context"].close()
-            if entry.get("browser"):
-                await entry["browser"].close()
-
-    async def _apply_stealth(self, page_or_context: Page | BrowserContext) -> None:
-        await _STEALTH.apply_stealth_async(page_or_context)
 
     async def _evict_expired(self) -> None:
         now = datetime.now(timezone.utc)
         expired = [
             sid for sid, entry in self._sessions.items()
-            if (now - entry["created_at"]).total_seconds() > self._max_duration_s
-            or (now - entry["last_active"]).total_seconds() > self._inactivity_s
+            if int(entry.get("in_use", 0)) == 0
+            and (
+                (now - entry["created_at"]).total_seconds() > self._max_duration_s
+                or (now - entry["last_active"]).total_seconds() > self._inactivity_s
+            )
         ]
         for sid in expired:
             await self._close_session(sid)

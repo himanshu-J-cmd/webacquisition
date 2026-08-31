@@ -1,24 +1,4 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-import pytest
+﻿import pytest
 from unittest.mock import MagicMock
 from egress_proxy.rate_limiter import RateLimiter
 
@@ -44,6 +24,18 @@ def test_blocks_when_no_tokens():
     rl = RateLimiter(redis, default_rps=0.0, default_burst=3)
     result = rl.check_and_consume("example.com")
     assert result is False
+
+
+def test_wildcard_limit_applies_when_exact_host_missing():
+    redis = MagicMock()
+    pipe = MagicMock()
+    pipe.execute.return_value = [{}]
+    redis.pipeline.return_value = pipe
+    rl = RateLimiter(redis, default_rps=1.0, default_burst=3)
+    rl.configure_domain("*.partslink24.com", rps=10.0, burst=60)
+    assert rl.check_and_consume("cdn.partslink24.com") is True
+    mapping = redis.hset.call_args.kwargs["mapping"]
+    assert mapping["tokens"] == 59.0
 
 
 def test_empty_bucket_initialises_to_burst():

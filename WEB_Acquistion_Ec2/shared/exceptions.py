@@ -1,24 +1,4 @@
-﻿# Copyright (c) 2026 MOTOR Information Systems. All rights reserved.
-#
-# PROPRIETARY AND CONFIDENTIAL
-# This software is the exclusive property of MOTOR Information Systems and its
-# affiliates. It is protected by copyright law and international treaties.
-# Unauthorized reproduction, distribution, disclosure, reverse engineering, or
-# use of this software, in whole or in part, without the prior written consent
-# of MOTOR Information Systems is strictly prohibited.
-#
-# PRIVACY NOTICE
-# This software may process data about vehicles, dealers, and end users in
-# connection with its operation. All data handling must comply with the MOTOR
-# Information Systems Privacy Policy and applicable privacy laws including GDPR,
-# CCPA, and any other regulations in force in the jurisdiction of use. This
-# software must not be deployed to collect, store, or transmit personal data
-# without appropriate authorisation, data-processing agreements, and security
-# controls. Data subjects retain rights of access, correction, deletion, and
-# portability as required by applicable law.
-#
-# For licensing or privacy inquiries: legal@motorinformationsystems.com
-class PlatformError(Exception):
+﻿class PlatformError(Exception):
     def __init__(self, status_code: int, detail: str):
         self.status_code = status_code
         self.detail = detail
@@ -48,15 +28,79 @@ class RateLimitError(PlatformError):
         super().__init__(430, f"Per-domain rate limit exceeded for {domain}")
 
 
+class AcquisitionPausedError(PlatformError):
+    """Mandatory acquisition rest; client should wait retry_after_seconds then retry."""
+
+    def __init__(
+        self,
+        retry_after_seconds: float,
+        *,
+        session_id: str = "",
+        acquisition_sessions_completed: int = 0,
+    ):
+        self.retry_after_seconds = max(0.0, float(retry_after_seconds))
+        self.session_id = session_id
+        self.acquisition_paused = True
+        self.acquisition_sessions_completed = acquisition_sessions_completed
+        secs = int(self.retry_after_seconds + 0.999)
+        super().__init__(
+            429,
+            f"Acquisition session break required; retry after {secs}s",
+        )
+
+
 class TargetBlockedError(PlatformError):
-    def __init__(self, detail: str = "Target site unavailable or blocking"):
+    def __init__(
+        self,
+        detail: str = "Target site unavailable or blocking",
+        *,
+        domain: str = "",
+        block_reason: str = "",
+    ):
+        self.domain = domain
+        self.block_reason = block_reason or detail
         super().__init__(531, detail)
 
 
 class FirecrawlUnavailableError(PlatformError):
-    def __init__(self, upstream_detail: str = ""):
+    def __init__(self, upstream_detail: str = "", *, session_lost: bool = False):
         self.upstream_detail = upstream_detail
-        super().__init__(503, "Extraction service temporarily unavailable")
+        self.session_lost = session_lost
+        detail = upstream_detail or "Extraction service temporarily unavailable"
+        if session_lost:
+            detail += (
+                "; browser session was lost — create a new session_id and restart the flow"
+            )
+        super().__init__(503, detail)
+
+
+class BrowserPoolFullError(PlatformError):
+    def __init__(self, limit: int):
+        self.limit = limit
+        super().__init__(
+            503,
+            f"Browser session pool full ({limit} concurrent OEM sessions). Retry later.",
+        )
+
+
+class EgressProxyUnavailableError(FirecrawlUnavailableError):
+    """Raised when egress-proxy is unreachable after retry/recovery attempts."""
+
+    def __init__(
+        self,
+        upstream_detail: str = "",
+        proxy_url: str = "",
+        *,
+        session_lost: bool = False,
+    ):
+        self.proxy_url = proxy_url
+        self.session_lost = session_lost
+        detail = upstream_detail or "Egress proxy unreachable"
+        if session_lost:
+            detail += (
+                "; browser session was reset — create a new session_id and restart the flow"
+            )
+        super().__init__(detail)
 
 
 class CacheMissError(PlatformError):
@@ -67,6 +111,55 @@ class CacheMissError(PlatformError):
 class SessionExpiredError(PlatformError):
     def __init__(self, session_id: str):
         super().__init__(410, f"Browser session '{session_id}' has expired")
+
+
+class SessionAlreadyActiveError(PlatformError):
+    """Only one live scrape session is allowed per target domain + OEM username."""
+
+    def __init__(self, session_id: str, domain: str, username: str):
+        self.session_id = session_id
+        self.domain = domain
+        self.username = username
+        super().__init__(
+            409,
+            (
+                f"A scrape session already exists for domain '{domain}' "
+                f"and username '{username}' (session_id={session_id}). "
+                "Delete that session before creating a new one."
+            ),
+        )
+
+
+class JobOwnerActiveError(PlatformError):
+    """Only one active crawl/discover job is allowed per domain + OEM username."""
+
+    def __init__(self, kind: str, job_id: str, domain: str, username: str):
+        self.kind = kind
+        self.holder_job_id = job_id
+        self.job_id = job_id
+        self.domain = domain
+        self.username = username
+        label = "crawl" if kind == "crawl" else "discovery"
+        super().__init__(
+            409,
+            (
+                f"A {label} job already exists for domain '{domain}' "
+                f"and username '{username}' (job_id={job_id}). "
+                f"Cancel or wait for that job before starting a new {label}."
+            ),
+        )
+
+
+class AcquisitionWindowClosedError(PlatformError):
+    """Scheduled off-hours purge — client must stop the job, not recreate a session."""
+
+    def __init__(self, window_resume_at: str = ""):
+        self.acquisition_window_closed = True
+        self.window_resume_at = window_resume_at
+        detail = "Acquisition window closed; browser session terminated at scheduled purge"
+        if window_resume_at:
+            detail += f"; window re-opens at {window_resume_at}"
+        super().__init__(410, detail)
 
 
 class AuthRefreshError(PlatformError):

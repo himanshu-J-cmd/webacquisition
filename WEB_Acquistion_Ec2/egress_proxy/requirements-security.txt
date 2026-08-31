@@ -1,0 +1,3 @@
+# Security override for mitmproxy 12.2.3 (client harden pattern).
+# Install with --no-deps after normal resolve; Docker build asserts exact version.
+cryptography==50.0.0

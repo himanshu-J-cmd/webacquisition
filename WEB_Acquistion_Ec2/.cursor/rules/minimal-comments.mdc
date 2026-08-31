@@ -1,0 +1,22 @@
+---
+description: Add comments only when they explain non-obvious behavior
+alwaysApply: true
+---
+
+# Comments
+
+- Do not add comments that restate what the code already says (property names, types, or obvious behavior).
+- Do not add JSDoc on interface fields or constants unless required by tooling or the API is public and non-obvious.
+- Add a comment only when it explains **why** something non-obvious exists (workaround, invariant, ordering constraint, external contract).
+
+```typescript
+// BAD — restates the field name
+/** HTTP/GRPC only — max wait for upstream response (default 15s if unset). */
+perRequestTimeout?: cdk.Duration;
+
+// GOOD — no comment; the name and type are sufficient
+perRequestTimeout?: cdk.Duration;
+
+// GOOD — explains a non-obvious constraint
+// Service Connect clients only learn endpoints that exist before their tasks start.
+```
